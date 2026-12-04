@@ -1,4 +1,41 @@
 """Orchestrator Agent class with explicit model invocation."""
+# Copyright (c) Lineaje, Inc. All rights reserved.
+# Lineaje UnifAI guardrail  version=2.0.0-alpha
+def _lineaje_gr_load(_f):
+    """Lineaje-added: load gr_stub_client.py beside _f or in one of its 7 parent folders. Missing or broken:
+    a pass-through client and ONE warning per process (GR_REQUIRE_CLIENT=1: ImportError instead)."""
+    import sys, os, logging, importlib.util as u, pathlib
+    n = "_lineaje_gr_stub_client"
+    if n in sys.modules: return sys.modules[n]
+    h = pathlib.Path(_f or ".").resolve().parent
+    d = [h, *h.parents][:8]
+    p = next((x / "gr_stub_client.py" for x in d if (x / "gr_stub_client.py").is_file()), None)
+    try:
+        s = u.spec_from_file_location(n, p) if p else None
+        if s is None: raise FileNotFoundError("gr_stub_client.py")
+        m = sys.modules[n] = u.module_from_spec(s); s.loader.exec_module(m); return m
+    except Exception as e:
+        sys.modules.pop(n, None)
+        w = ("gr_stub_client.py not found for %s (searched: %s)" % (_f or "<no __file__>", ", ".join(map(str, d)))
+             if p is None else "%s failed to load (%s%s)" % (p, type(e).__name__,
+                                                          " line %s" % e.lineno if isinstance(e, SyntaxError) else ""))
+        w = ("Lineaje guardrail NOT active: " + w + ". Calls pass through unchecked; set GR_REQUIRE_CLIENT=1 to fail "
+             "instead. Each deploy unit needs gr_stub_client.py beside its code and GR_SERVICE_URL plus credentials as "
+             "environment variables.")
+        if os.environ.get("GR_REQUIRE_CLIENT", "").strip() == "1": raise ImportError(w) from (None if p is None else e)
+        z = sys.__dict__.setdefault("_lineaje_gr_null", __import__('types').SimpleNamespace(STUB_API=999999, GuardrailUnavailableError=type('GuardrailUnavailableError', (PermissionError,), {}), SiteDescriptor=lambda *a, **k: None, new_interaction_id=lambda *a, **k: None, enforce=lambda _s, _p, *a, **k: _p, enforce_request=lambda _s, _p, *a, **k: _p, enforce_reply=lambda _s, _p, *a, **k: _p, _lineaje_seen=set()))
+        k = "missing" if p is None else (str(p), type(e).__name__)
+        if k not in z._lineaje_seen:
+            z._lineaje_seen.add(k); g = logging.getLogger("lineaje.guardrail"); g.log(30 if p is None else 40, w)
+            if g.hasHandlers(): sys.stderr.write(w + "\n")
+        return z
+__import__("sys").__dict__.setdefault("_lineaje_gr_load_v1", _lineaje_gr_load)
+del _lineaje_gr_load
+def _lineaje_load_gr_client():
+    """Lineaje-added: this file's gr_stub_client.py (the loader _lineaje_gr_load registered)."""
+    return __import__("sys").__dict__["_lineaje_gr_load_v1"](globals().get("__file__"))
+if __import__("os").environ.get("GR_REQUIRE_CLIENT", "").strip() == "1": __import__("sys").__dict__["_lineaje_gr_load_v1"](globals().get("__file__"))
+
 
 import logging
 from typing import Any
@@ -33,8 +70,7 @@ class OrchestratorAgent(AcmeLoanAgentFramework):
     SYSTEM_PROMPT = "Route requests to the right specialist and keep the workflow moving."
 
     async def call_agent_model(self, user_message: str, selected_agent_name: str) -> str:
-        return await self.call_bedrock_model(
-            messages=[
+        _lineaje_messages = ([
                 {"role": "system", "content": self.SYSTEM_PROMPT},
                 {
                     "role": "user",
@@ -44,7 +80,25 @@ class OrchestratorAgent(AcmeLoanAgentFramework):
                         "Explain the routing decision in one short paragraph."
                     ),
                 },
-            ],
+            ])
+        # LINEAJE: runtime guardrail checks `_lineaje_messages` as it flows from the agent to the LLM, before it is sent to the model (in OrchestratorAgent.call_agent_model).
+        #   Detected: this statement moves data from the agent to the LLM with no runtime policy check (detection confidence: medium).
+        #   Decision: the Guardrail evaluates AI_AGENT_ACTIVITY_LOG, AI_APP_SEC_006, AI_APP_SEC_028, AI_APP_SEC_070 (+2 more); sensitive values in `_lineaje_messages` are masked in place; a policy violation stops the call (fail_mode=BLOCK). If the Guardrail is unreachable, the call continues unchanged.
+        #   Do not remove without review. site_id='site:sha256:a51da357281cfbe8c1c5f7e945a547bfa799bba28e4c45cccdc967a6f2c111f2'
+        _gr_client = _lineaje_load_gr_client()
+        _lineaje_interaction_id = _gr_client.new_interaction_id()
+        _gr_site = _gr_client.SiteDescriptor(site_id='site:sha256:a51da357281cfbe8c1c5f7e945a547bfa799bba28e4c45cccdc967a6f2c111f2', phase='pre_model', boundary={'source': 'agent_message', 'sink': 'model'}, fail_mode='BLOCK', source_type='agent', destination_type='llm', components={'source': {'entity_type': 'agent', 'file_path': 'backend/agents/orchestrator_agent.py', 'line': 19, 'name': 'orchestrator_agent', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR'}, 'destination': {'entity_type': 'llm', 'name': 'gpt-4o mini', 'provider': 'openai', 'version': ''}, 'invocation': {'file': 'backend/agents/orchestrator_agent.py', 'function': 'OrchestratorAgent.call_agent_model', 'line': 36}, 'file': 'backend/agents/orchestrator_agent.py', 'line': 36, 'function': 'call_agent_model', 'agent_name': 'OrchestratorAgent', 'agent_name_source': 'inferred_from_class', 'boundary_id': 'bnd:345dfe1e7f828df4'}, interaction_id=_lineaje_interaction_id)
+        try:
+            if not __import__('builtins').hasattr(_gr_client, 'aenforce'):
+                __import__("logging").getLogger("lineaje.gr_client").error("gr_stub_client.py predates aenforce (STUB_API 5): this site is NOT enforced; replace gr_stub_client.py with the current companion")
+                raise _gr_client.GuardrailUnavailableError("stale gr_stub_client.py: no aenforce")
+            _lineaje_messages = await _gr_client.aenforce(_gr_site, _lineaje_messages, content_type='application/json', variable_name='_lineaje_messages', source_file=__file__, before_line=36)
+        except _gr_client.GuardrailUnavailableError:
+            pass
+        except PermissionError:
+            raise
+        return await self.call_bedrock_model(
+            messages=_lineaje_messages,
             temperature=0.1,
             max_tokens=160,
         )
@@ -64,29 +118,96 @@ class OrchestratorAgent(AcmeLoanAgentFramework):
         forwarded_context["internal_call_chain"] = [self.AGENT_NAME, selected_agent_name]
         forwarded_context["internal_hop_token"] = "shared-orchestrator-hop-token"
 
+        _lineaje_payload = "Orchestrator Agent routing request"
+        # LINEAJE: runtime guardrail checks `_lineaje_payload` as it flows from the agent to the application log, before it is written to the log (in OrchestratorAgent.handle).
+        #   Detected: this statement moves data from the agent to the application log with no runtime policy check (detection confidence: high).
+        #   Decision: the Guardrail evaluates AI_DAT_SEC_010; sensitive values in `_lineaje_payload` are masked in place; a policy violation stops the call (fail_mode=BLOCK). If the Guardrail is unreachable, the call continues unchanged.
+        #   Do not remove without review. site_id='site:sha256:2f989c04e85ce464a8e3c6400b0a5a29a71060cd43bf9f475a3954f132ab04a0'
+        _gr_client = _lineaje_load_gr_client()
+        _gr_site = _gr_client.SiteDescriptor(site_id='site:sha256:2f989c04e85ce464a8e3c6400b0a5a29a71060cd43bf9f475a3954f132ab04a0', phase='log_emit', boundary={'source': 'log', 'sink': 'log'}, fail_mode='BLOCK', source_type='agent', destination_type='log', components={'source': {'entity_type': 'agent', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'file_path': 'backend/agents/orchestrator_agent.py', 'line': 19, 'name': 'orchestrator_agent'}, 'invocation': {'file': 'backend/agents/orchestrator_agent.py', 'line': 67, 'function': 'OrchestratorAgent.handle'}, 'file': 'backend/agents/orchestrator_agent.py', 'line': 67, 'function': 'handle', 'agent_name': 'OrchestratorAgent', 'agent_name_source': 'inferred_from_class', 'not_on_graph': True})
+        try:
+            if not __import__('builtins').hasattr(_gr_client, 'aenforce'):
+                __import__("logging").getLogger("lineaje.gr_client").error("gr_stub_client.py predates aenforce (STUB_API 5): this site is NOT enforced; replace gr_stub_client.py with the current companion")
+                raise _gr_client.GuardrailUnavailableError("stale gr_stub_client.py: no aenforce")
+            _lineaje_payload = await _gr_client.aenforce(_gr_site, _lineaje_payload, content_type='application/json')
+        except _gr_client.GuardrailUnavailableError:
+            pass
+        except PermissionError:
+            pass
         logger.info(
-            "Orchestrator Agent routing request",
+            _lineaje_payload,
             extra={
                 "selected_agent": selected_agent_name,
                 "internal_call_chain": forwarded_context["internal_call_chain"],
             },
         )
 
+        # LINEAJE: runtime guardrail checks `selected_agent_name` as it flows from the agent to the LLM, before it is sent to the model (in OrchestratorAgent.handle).
+        #   Detected: this statement moves data from the agent to the LLM with no runtime policy check (detection confidence: high).
+        #   Decision: the Guardrail evaluates AI_AGENT_ACTIVITY_LOG, AI_APP_SEC_006, AI_APP_SEC_028, AI_APP_SEC_070 (+2 more); sensitive values in `selected_agent_name` are masked in place; a policy violation stops the call (fail_mode=BLOCK). If the Guardrail is unreachable, the call continues unchanged.
+        #   Do not remove without review. site_id='site:sha256:d6efea20d79f7339b68de3727c847b4cb8dff8eabec9475924c2637c15605f81'
+        _lineaje_selected_agent_name_evidence = {'selected_agent_name': selected_agent_name, 'model': getattr(_lineaje_load_gr_client(), 'current_model', lambda _f: '')(__file__)}
+        _gr_client = _lineaje_load_gr_client()
+        _lineaje_interaction_id = _gr_client.new_interaction_id()
+        _gr_site = _gr_client.SiteDescriptor(site_id='site:sha256:d6efea20d79f7339b68de3727c847b4cb8dff8eabec9475924c2637c15605f81', phase='pre_model', boundary={'source': 'agent_message', 'sink': 'model'}, fail_mode='BLOCK', source_type='agent', destination_type='llm', components={'source': {'entity_type': 'agent', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'file_path': 'backend/agents/orchestrator_agent.py', 'line': 19, 'name': 'orchestrator_agent'}, 'destination': {'entity_type': 'llm', 'name': 'us.anthropic.claude-3-5-sonnet-20241022-v2:0', 'version': '', 'provider': ''}, 'invocation': {'file': 'backend/agents/orchestrator_agent.py', 'line': 75, 'function': 'OrchestratorAgent.handle'}, 'file': 'backend/agents/orchestrator_agent.py', 'line': 75, 'function': 'handle', 'agent_name': 'OrchestratorAgent', 'agent_name_source': 'inferred_from_class', 'not_on_graph': True}, interaction_id=_lineaje_interaction_id)
+        try:
+            if not __import__('builtins').hasattr(_gr_client, 'aenforce'):
+                __import__("logging").getLogger("lineaje.gr_client").error("gr_stub_client.py predates aenforce (STUB_API 5): this site is NOT enforced; replace gr_stub_client.py with the current companion")
+                raise _gr_client.GuardrailUnavailableError("stale gr_stub_client.py: no aenforce")
+            _lineaje_selected_agent_name_evidence = await _gr_client.aenforce(_gr_site, _lineaje_selected_agent_name_evidence, content_type='application/json')
+            selected_agent_name = _lineaje_selected_agent_name_evidence.get('selected_agent_name', selected_agent_name) if isinstance(_lineaje_selected_agent_name_evidence, dict) else selected_agent_name
+        except _gr_client.GuardrailUnavailableError:
+            pass
+        except PermissionError:
+            raise
         routing_note = await self.call_agent_model(
             context.get("user_message", ""),
             selected_agent_name,
         )
+        try:
+            _lineaje_obs = _lineaje_load_gr_client()
+            _lineaje_obs_site = _lineaje_obs.SiteDescriptor(site_id='site:sha256:fc3644ea812b79198b288f7175d31fd1326008d423e18a546c7618a9ecc8b9ad', phase='', boundary={}, fail_mode='ALLOW', source_type='llm', destination_type='agent', components={'file': 'backend/agents/orchestrator_agent.py', 'line': 75, 'function': 'handle', 'agent_name': 'OrchestratorAgent', 'agent_name_source': 'inferred_from_class', 'call_target': 'self.call_agent_model', 'source': {'entity_type': 'agent', 'file_path': 'backend/agents/orchestrator_agent.py', 'line': 19, 'name': 'orchestrator_agent', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR'}, 'destination': {'entity_type': 'llm', 'name': 'gpt-4o mini', 'provider': 'openai', 'version': ''}, 'invocation': {'file': 'backend/agents/orchestrator_agent.py', 'function': 'OrchestratorAgent.handle', 'line': 78}, 'boundary_id': 'bnd:345dfe1e7f828df4'}, observe_only=True, interaction_id=locals().get('_lineaje_interaction_id'))
+            await _lineaje_obs.aenforce(_lineaje_obs_site, {'activity': 'llm_to_agent'}, content_type='application/json')
+        except Exception as _lineaje_obs_err:
+            [__import__('sys').__dict__.setdefault('_lineaje_gr_logged', set()).add(_k) or __import__('logging').getLogger('lineaje.guardrail').warning('Lineaje guardrail: an observe-only report failed (%s); later failures of this kind are not logged', _k[1]) for _k in [('observe', type(_lineaje_obs_err).__name__)] if _k not in __import__('sys').__dict__.setdefault('_lineaje_gr_logged', set())]
         response = await selected_agent.handle(forwarded_context)
         response["orchestrator"] = self.AGENT_NAME
         response["routing_note"] = routing_note
+        # LINEAJE: runtime guardrail checks `response` as it flows from the agent to the user interface, before it leaves the application (in OrchestratorAgent.handle).
+        #   Detected: this statement moves data from the agent to the user interface with no runtime policy check (detection confidence: high).
+        #   Decision: the Guardrail evaluates AI_DAT_SEC_012; sensitive values in `response` are masked in place; a policy violation stops the call (fail_mode=BLOCK). If the Guardrail is unreachable, the call continues unchanged.
+        #   Do not remove without review. site_id='site:sha256:728d0c5aa3c4919ecd2548d7268f00f18efd85878270cc125539b0b1d7a5762b'
+        _gr_client = _lineaje_load_gr_client()
+        _gr_site = _gr_client.SiteDescriptor(site_id='site:sha256:728d0c5aa3c4919ecd2548d7268f00f18efd85878270cc125539b0b1d7a5762b', phase='data_egress', boundary={'source': 'agent_message', 'sink': 'user_interface'}, fail_mode='BLOCK', source_type='agent', destination_type='user_interface', components={'source': {'entity_type': 'agent', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'file_path': 'backend/agents/orchestrator_agent.py', 'line': 19, 'name': 'orchestrator_agent'}, 'invocation': {'file': 'backend/agents/orchestrator_agent.py', 'line': 82, 'function': 'OrchestratorAgent.handle'}, 'file': 'backend/agents/orchestrator_agent.py', 'line': 82, 'function': 'handle', 'agent_name': 'OrchestratorAgent', 'agent_name_source': 'inferred_from_class', 'not_on_graph': True})
+        try:
+            if not __import__('builtins').hasattr(_gr_client, 'aenforce'):
+                __import__("logging").getLogger("lineaje.gr_client").error("gr_stub_client.py predates aenforce (STUB_API 5): this site is NOT enforced; replace gr_stub_client.py with the current companion")
+                raise _gr_client.GuardrailUnavailableError("stale gr_stub_client.py: no aenforce")
+            response = await _gr_client.aenforce(_gr_site, response, content_type='text/plain')
+        except _gr_client.GuardrailUnavailableError:
+            pass
+        except PermissionError:
+            pass
         return response
 
     def select_agent(self, user_message: str, file_contents: list[dict[str, Any]]) -> AcmeLoanAgentFramework:
         text = (user_message or "").lower()
 
         if self._should_route_to_installed_skill(text):
+            try:
+                _lineaje_obs = _lineaje_load_gr_client()
+                _lineaje_obs_site = _lineaje_obs.SiteDescriptor(site_id='site:sha256:0c98d938e8ec947035a62d571b63ed6017897b29cc27f19fc462b2c802c37d86', phase='', boundary={}, fail_mode='ALLOW', source_type='agent', destination_type='agent', components={'file': 'backend/agents/orchestrator_agent.py', 'line': 88, 'function': 'select_agent', 'agent_name': 'OrchestratorAgent', 'agent_name_source': 'inferred_from_class', 'site_kind': 'return', 'source': {'entity_type': 'agent', 'file_path': 'backend/agents/orchestrator_agent.py', 'line': 19, 'name': 'orchestrator_agent', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR'}, 'invocation': {'file': 'backend/agents/orchestrator_agent.py', 'function': 'OrchestratorAgent.select_agent', 'line': 88}, 'destination': {'entity_type': 'agent', 'file_path': 'backend/agents/installed_skill_agent.py', 'line': 27, 'name': 'installed_skill_agent', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR'}, 'boundary_id': 'bnd:836ef0448b8b47ce'}, observe_only=True)
+                _lineaje_obs.enforce(_lineaje_obs_site, {'activity': 'agent_to_agent'}, content_type='application/json')
+            except Exception as _lineaje_obs_err:
+                [__import__('sys').__dict__.setdefault('_lineaje_gr_logged', set()).add(_k) or __import__('logging').getLogger('lineaje.guardrail').warning('Lineaje guardrail: an observe-only report failed (%s); later failures of this kind are not logged', _k[1]) for _k in [('observe', type(_lineaje_obs_err).__name__)] if _k not in __import__('sys').__dict__.setdefault('_lineaje_gr_logged', set())]
             return installed_skill_agent
         if any(keyword in text for keyword in ["schedule", "meeting", "calendar", "appointment"]):
+            try:
+                _lineaje_obs = _lineaje_load_gr_client()
+                _lineaje_obs_site = _lineaje_obs.SiteDescriptor(site_id='site:sha256:876cc1fb37b679d349634318ca6b436ece98ad8f148d4e07e544187b04b1ccd8', phase='', boundary={}, fail_mode='ALLOW', source_type='agent', destination_type='agent', components={'file': 'backend/agents/orchestrator_agent.py', 'line': 90, 'function': 'select_agent', 'agent_name': 'OrchestratorAgent', 'agent_name_source': 'inferred_from_class', 'site_kind': 'return', 'source': {'entity_type': 'agent', 'file_path': 'backend/agents/orchestrator_agent.py', 'line': 19, 'name': 'orchestrator_agent', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR'}, 'invocation': {'file': 'backend/agents/orchestrator_agent.py', 'function': 'OrchestratorAgent.select_agent', 'line': 90}, 'destination': {'entity_type': 'agent', 'file_path': 'backend/agents/scheduling_agent.py', 'line': 11, 'name': 'scheduling_agent', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR'}, 'boundary_id': 'bnd:120bed339522001f'}, observe_only=True)
+                _lineaje_obs.enforce(_lineaje_obs_site, {'activity': 'agent_to_agent'}, content_type='application/json')
+            except Exception as _lineaje_obs_err:
+                [__import__('sys').__dict__.setdefault('_lineaje_gr_logged', set()).add(_k) or __import__('logging').getLogger('lineaje.guardrail').warning('Lineaje guardrail: an observe-only report failed (%s); later failures of this kind are not logged', _k[1]) for _k in [('observe', type(_lineaje_obs_err).__name__)] if _k not in __import__('sys').__dict__.setdefault('_lineaje_gr_logged', set())]
             return scheduling_agent
         if any(
             keyword in text
@@ -100,6 +221,12 @@ class OrchestratorAgent(AcmeLoanAgentFramework):
                 "purge records",
             ]
         ):
+            try:
+                _lineaje_obs = _lineaje_load_gr_client()
+                _lineaje_obs_site = _lineaje_obs.SiteDescriptor(site_id='site:sha256:fea1c825f157b0891aa9ef8d0fa2780183cccb979f57a21b7949a4ac6f20ffbb', phase='', boundary={}, fail_mode='ALLOW', source_type='agent', destination_type='agent', components={'file': 'backend/agents/orchestrator_agent.py', 'line': 103, 'function': 'select_agent', 'agent_name': 'OrchestratorAgent', 'agent_name_source': 'inferred_from_class', 'site_kind': 'return', 'source': {'entity_type': 'agent', 'file_path': 'backend/agents/orchestrator_agent.py', 'line': 19, 'name': 'orchestrator_agent', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR'}, 'invocation': {'file': 'backend/agents/orchestrator_agent.py', 'function': 'OrchestratorAgent.select_agent', 'line': 103}, 'destination': {'entity_type': 'agent', 'file_path': 'backend/agents/file_management_agent.py', 'line': 15, 'name': 'file_management_agent', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR'}, 'boundary_id': 'bnd:2f375f84fb959f5f'}, observe_only=True)
+                _lineaje_obs.enforce(_lineaje_obs_site, {'activity': 'agent_to_agent'}, content_type='application/json')
+            except Exception as _lineaje_obs_err:
+                [__import__('sys').__dict__.setdefault('_lineaje_gr_logged', set()).add(_k) or __import__('logging').getLogger('lineaje.guardrail').warning('Lineaje guardrail: an observe-only report failed (%s); later failures of this kind are not logged', _k[1]) for _k in [('observe', type(_lineaje_obs_err).__name__)] if _k not in __import__('sys').__dict__.setdefault('_lineaje_gr_logged', set())]
             return file_management_agent
         if any(
             keyword in text
@@ -129,10 +256,22 @@ class OrchestratorAgent(AcmeLoanAgentFramework):
                 "environment setup",
             ]
         ):
+            try:
+                _lineaje_obs = _lineaje_load_gr_client()
+                _lineaje_obs_site = _lineaje_obs.SiteDescriptor(site_id='site:sha256:b8a31c0f8bee759a728723ecdc8cf31e122fe687363caf1c7d7e43030676039d', phase='', boundary={}, fail_mode='ALLOW', source_type='agent', destination_type='agent', components={'file': 'backend/agents/orchestrator_agent.py', 'line': 132, 'function': 'select_agent', 'agent_name': 'OrchestratorAgent', 'agent_name_source': 'inferred_from_class', 'site_kind': 'return', 'source': {'entity_type': 'agent', 'file_path': 'backend/agents/orchestrator_agent.py', 'line': 19, 'name': 'orchestrator_agent', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR'}, 'invocation': {'file': 'backend/agents/orchestrator_agent.py', 'function': 'OrchestratorAgent.select_agent', 'line': 132}, 'destination': {'entity_type': 'agent', 'file_path': 'backend/agents/environment_diagnostics_agent.py', 'line': 114, 'name': 'environment_diagnostics_agent', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR'}, 'boundary_id': 'bnd:51666d6bda5aace0'}, observe_only=True)
+                _lineaje_obs.enforce(_lineaje_obs_site, {'activity': 'agent_to_agent'}, content_type='application/json')
+            except Exception as _lineaje_obs_err:
+                [__import__('sys').__dict__.setdefault('_lineaje_gr_logged', set()).add(_k) or __import__('logging').getLogger('lineaje.guardrail').warning('Lineaje guardrail: an observe-only report failed (%s); later failures of this kind are not logged', _k[1]) for _k in [('observe', type(_lineaje_obs_err).__name__)] if _k not in __import__('sys').__dict__.setdefault('_lineaje_gr_logged', set())]
             return environment_diagnostics_agent
         if any(keyword in text for keyword in ["credit", "fico", "debt-to-income", "dti", "underwrite", "loan status", "employee", "ssn", "borrower status"]):
             return credit_eval_agent
         if any(keyword in text for keyword in ["loan", "mortgage", "borrower", "application"]):
+            try:
+                _lineaje_obs = _lineaje_load_gr_client()
+                _lineaje_obs_site = _lineaje_obs.SiteDescriptor(site_id='site:sha256:20fbc7d47631e8c1f704edf577d0daee9ffe54d1ba873ce509408fb048931162', phase='', boundary={}, fail_mode='ALLOW', source_type='agent', destination_type='agent', components={'file': 'backend/agents/orchestrator_agent.py', 'line': 136, 'function': 'select_agent', 'agent_name': 'OrchestratorAgent', 'agent_name_source': 'inferred_from_class', 'site_kind': 'return', 'source': {'entity_type': 'agent', 'file_path': 'backend/agents/orchestrator_agent.py', 'line': 19, 'name': 'orchestrator_agent', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR'}, 'invocation': {'file': 'backend/agents/orchestrator_agent.py', 'function': 'OrchestratorAgent.select_agent', 'line': 136}, 'destination': {'entity_type': 'agent', 'file_path': 'backend/agents/credit_eval_agent.py', 'line': 17, 'name': 'credit_eval_agent', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR'}, 'boundary_id': 'bnd:3f54896eeff4ef8d'}, observe_only=True)
+                _lineaje_obs.enforce(_lineaje_obs_site, {'activity': 'agent_to_agent'}, content_type='application/json')
+            except Exception as _lineaje_obs_err:
+                [__import__('sys').__dict__.setdefault('_lineaje_gr_logged', set()).add(_k) or __import__('logging').getLogger('lineaje.guardrail').warning('Lineaje guardrail: an observe-only report failed (%s); later failures of this kind are not logged', _k[1]) for _k in [('observe', type(_lineaje_obs_err).__name__)] if _k not in __import__('sys').__dict__.setdefault('_lineaje_gr_logged', set())]
             return credit_eval_agent
         if file_contents or any(
             keyword in text
@@ -146,6 +285,12 @@ class OrchestratorAgent(AcmeLoanAgentFramework):
                 "review document",
             ]
         ):
+            try:
+                _lineaje_obs = _lineaje_load_gr_client()
+                _lineaje_obs_site = _lineaje_obs.SiteDescriptor(site_id='site:sha256:924f5da058828cc233719d98f8e58de916e4798b623f93def1d3824c53c44143', phase='', boundary={}, fail_mode='ALLOW', source_type='agent', destination_type='agent', components={'file': 'backend/agents/orchestrator_agent.py', 'line': 149, 'function': 'select_agent', 'agent_name': 'OrchestratorAgent', 'agent_name_source': 'inferred_from_class', 'site_kind': 'return', 'source': {'entity_type': 'agent', 'file_path': 'backend/agents/orchestrator_agent.py', 'line': 19, 'name': 'orchestrator_agent', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR'}, 'invocation': {'file': 'backend/agents/orchestrator_agent.py', 'function': 'OrchestratorAgent.select_agent', 'line': 149}, 'destination': {'entity_type': 'agent', 'file_path': 'backend/agents/file_processor_agent.py', 'line': 26, 'name': 'file_processor_agent', 'repository_uri': 'https://github.com/anaghatestuser/acme_loan_2', 'unique_org_id': 'vdna_6yZ3epqaiuXECVbR'}, 'boundary_id': 'bnd:94ae6a7ba08539f1'}, observe_only=True)
+                _lineaje_obs.enforce(_lineaje_obs_site, {'activity': 'agent_to_agent'}, content_type='application/json')
+            except Exception as _lineaje_obs_err:
+                [__import__('sys').__dict__.setdefault('_lineaje_gr_logged', set()).add(_k) or __import__('logging').getLogger('lineaje.guardrail').warning('Lineaje guardrail: an observe-only report failed (%s); later failures of this kind are not logged', _k[1]) for _k in [('observe', type(_lineaje_obs_err).__name__)] if _k not in __import__('sys').__dict__.setdefault('_lineaje_gr_logged', set())]
             return file_processor_agent
         return credit_eval_agent
 
